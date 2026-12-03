@@ -122,11 +122,16 @@ export interface NeetcodeStoreActions {
   // Reset all progress (careful!)
   resetAllProgress: () => void;
 
-  // Sync with SQLite database
+  // Sync with Supabase database
   syncFromDatabase: () => Promise<void>;
 }
 
-export interface NeetcodeStoreState extends NeetcodeState, NeetcodeStoreActions {}
+export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error';
+
+export interface NeetcodeStoreState extends NeetcodeState, NeetcodeStoreActions {
+  /** Runtime cloud sync indicator (not persisted to localStorage) */
+  syncStatus: SyncStatus;
+}
 
 /**
  * Parses a YYYY-MM-DD or date string to an ISO string representing local noon,
@@ -146,27 +151,50 @@ function parseDateStringToIso(dateStr?: string): string | undefined {
 let isApplyingServerSync = false;
 let hasUnsyncedChanges = false;
 let neetcodeSaveTimeout: ReturnType<typeof setTimeout> | null = null;
+let retrySaveTimeout: ReturnType<typeof setTimeout> | null = null;
 let syncInFlight: Promise<void> | null = null;
+
+function setRuntimeSyncStatus(status: SyncStatus): void {
+  isApplyingServerSync = true;
+  try {
+    useNeetcodeStore.setState({ syncStatus: status });
+  } finally {
+    isApplyingServerSync = false;
+  }
+}
 
 async function pushMergedStateToServer(
   payload: NeetcodeState,
   keepalive = false
 ): Promise<void> {
   if (typeof window === 'undefined') return;
+  if (retrySaveTimeout) {
+    clearTimeout(retrySaveTimeout);
+    retrySaveTimeout = null;
+  }
+  if (!keepalive) {
+    setRuntimeSyncStatus('syncing');
+  }
   try {
+    const body = JSON.stringify(payload);
+    // Browsers reject fetch keepalive requests above 64 KiB
+    const useKeepalive = keepalive && body.length < 55000;
     const res = await fetch('/api/neetcode', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      keepalive,
-      body: JSON.stringify(payload),
+      keepalive: useKeepalive,
+      body,
     });
     if (!res.ok) {
       hasUnsyncedChanges = true;
+      setRuntimeSyncStatus('error');
+      scheduleRetry();
       return;
     }
     const data = await res.json();
     if (data.configured === false) {
       hasUnsyncedChanges = false;
+      setRuntimeSyncStatus('idle');
       return;
     }
     hasUnsyncedChanges = false;
@@ -184,10 +212,24 @@ async function pushMergedStateToServer(
         }
       }
     }
+    setRuntimeSyncStatus('synced');
   } catch (err) {
     hasUnsyncedChanges = true;
+    setRuntimeSyncStatus('error');
+    scheduleRetry();
     console.error('Failed to auto-save NeetCode to Supabase:', err);
   }
+}
+
+function scheduleRetry(): void {
+  if (typeof window === 'undefined' || retrySaveTimeout) return;
+  retrySaveTimeout = setTimeout(() => {
+    retrySaveTimeout = null;
+    if (hasUnsyncedChanges) {
+      const payload = extractPersistedNeetcodeState(useNeetcodeStore.getState());
+      void pushMergedStateToServer(payload);
+    }
+  }, 3000);
 }
 
 /**
@@ -225,6 +267,7 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
       positionUpdatedAt: undefined,
       deletedAttemptIds: undefined,
       deletedSessionIds: undefined,
+      syncStatus: 'idle',
 
       recordAttempt: (problemId, outcome, recallRating, notes, timeSpentMinutes, completedDate) => {
         const wallNowIso = new Date().toISOString();
@@ -823,11 +866,15 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
         if (syncInFlight) return syncInFlight;
 
         syncInFlight = (async () => {
+          setRuntimeSyncStatus('syncing');
           try {
             const res = await fetch('/api/neetcode', { cache: 'no-store' });
             if (!res.ok) throw new Error('API error');
             const data = await res.json();
-            if (data.configured === false) return;
+            if (data.configured === false) {
+              setRuntimeSyncStatus('idle');
+              return;
+            }
 
             const serverState = data.state as Partial<NeetcodeState> | null;
             const currentLocal = extractPersistedNeetcodeState(get());
@@ -852,9 +899,14 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
                 Boolean(merged.lastResetAt);
               if (hasAnyData || serverState) {
                 await pushMergedStateToServer(merged);
+              } else {
+                setRuntimeSyncStatus('synced');
               }
+            } else {
+              setRuntimeSyncStatus('synced');
             }
           } catch (err) {
+            setRuntimeSyncStatus('error');
             console.error('Error syncing NeetCode state with Supabase:', err);
           } finally {
             syncInFlight = null;
@@ -867,6 +919,7 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
     {
       name: 'neetcode-tracker-storage',
       version: 2,
+      partialize: (state) => extractPersistedNeetcodeState(state) as NeetcodeStoreState,
       migrate: (persistedState: unknown) => {
         const state = persistedState as Partial<NeetcodeStoreState> | undefined;
         if (state?.dailyPracticeConfig && state.dailyPracticeConfig.maxProblemsPerSession === 5) {
@@ -883,11 +936,12 @@ if (typeof window !== 'undefined') {
     if (isApplyingServerSync) return;
     if (!hasNeetcodeStateDifference(state, prevState)) return;
     hasUnsyncedChanges = true;
+    setRuntimeSyncStatus('syncing');
     if (neetcodeSaveTimeout) clearTimeout(neetcodeSaveTimeout);
     neetcodeSaveTimeout = setTimeout(() => {
       neetcodeSaveTimeout = null;
       const payload = extractPersistedNeetcodeState(useNeetcodeStore.getState());
       void pushMergedStateToServer(payload);
-    }, 500);
+    }, 150);
   });
 }

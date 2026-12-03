@@ -43,11 +43,16 @@ export async function POST(request: Request) {
     const updates = (await request.json()) as Partial<NeetcodeState>;
 
     // Fetch existing state to merge safely
-    const { data: existingRow } = await supabase
+    const { data: existingRow, error: fetchError } = await supabase
       .from('neetcode_state')
       .select('data')
       .eq('id', 'main')
       .maybeSingle();
+
+    if (fetchError) {
+      console.error('Supabase pre-save fetch NeetCode state error:', fetchError);
+      return NextResponse.json({ error: fetchError.message }, { status: 500 });
+    }
 
     const existingData = (existingRow?.data || {}) as Partial<NeetcodeState>;
     const mergedData = mergeNeetcodeStates(updates, existingData);
