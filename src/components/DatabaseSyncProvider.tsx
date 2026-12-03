@@ -1,47 +1,53 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 import { useStore } from '@/store/useStore';
-import { useNeetcodeStore } from '@/store/useNeetcodeStore';
+import { flushNeetcodeSave, useNeetcodeStore } from '@/store/useNeetcodeStore';
 
 export default function DatabaseSyncProvider({ children }: { children: React.ReactNode }) {
-  const [isSynced, setIsSynced] = useState(false);
-
   useEffect(() => {
-    // Initial sync from SQLite
+    let lastSyncAt = 0;
+
+    // Initial & focus-triggered sync from Supabase
     const syncAll = async () => {
+      const now = Date.now();
+      if (now - lastSyncAt < 2000) return;
+      lastSyncAt = now;
       try {
         await Promise.all([
           useStore.getState().syncFromDatabase(),
           useNeetcodeStore.getState().syncFromDatabase(),
         ]);
-        setIsSynced(true);
       } catch (err) {
-        console.error('Failed to sync with SQLite:', err);
+        console.error('Failed to sync with Supabase:', err);
       }
     };
 
     syncAll();
 
-    // Whenever user focuses or switches tabs back to this browser, re-sync from SQLite
+    // Re-sync when returning to tab, and flush pending saves when hiding/leaving tab
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        syncAll();
+        void syncAll();
+      } else if (document.visibilityState === 'hidden') {
+        flushNeetcodeSave();
       }
     };
 
+    const handlePageHide = () => {
+      flushNeetcodeSave();
+    };
+
     window.addEventListener('focus', syncAll);
+    window.addEventListener('pagehide', handlePageHide);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       window.removeEventListener('focus', syncAll);
+      window.removeEventListener('pagehide', handlePageHide);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, []);
 
-  return (
-    <>
-      {children}
-    </>
-  );
+  return <>{children}</>;
 }

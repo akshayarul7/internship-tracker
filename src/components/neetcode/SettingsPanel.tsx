@@ -133,16 +133,23 @@ export default function SettingsPanel() {
       try {
         const json = JSON.parse(event.target?.result as string);
         if (json.progress) {
+          const nowIso = new Date().toISOString();
           // Direct load into state
           useNeetcodeStore.setState((state) => ({
             ...state,
             progress: json.progress || {},
             currentPosition: json.currentPosition || 1,
             sessionHistory: json.sessionHistory || [],
-            lastActivityDate: json.lastActivityDate || new Date().toISOString(),
+            lastActivityDate: json.lastActivityDate || nowIso,
             spacedRepetitionConfig: json.spacedRepetitionConfig || state.spacedRepetitionConfig,
             dailyPracticeConfig: json.dailyPracticeConfig || state.dailyPracticeConfig,
             reactivationConfig: json.reactivationConfig || state.reactivationConfig,
+            stateUpdatedAt: nowIso,
+            configUpdatedAt: nowIso,
+            positionUpdatedAt: nowIso,
+            lastResetAt: undefined,
+            deletedAttemptIds: undefined,
+            deletedSessionIds: undefined,
           }));
           showSaved('NeetCode data imported successfully!');
         } else {

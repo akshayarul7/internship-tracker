@@ -16,6 +16,16 @@ import type {
   ReviewRecord,
 } from '@/types/neetcode';
 import { calculateNextReviewDate } from '@/lib/neetcode/scheduling';
+import {
+  createDefaultProgress,
+  DEFAULT_DAILY_PRACTICE_CONFIG,
+  DEFAULT_REACTIVATION_CONFIG,
+  DEFAULT_SPACED_REPETITION_CONFIG,
+  extractPersistedNeetcodeState,
+  hasNeetcodeStateDifference,
+  mergeNeetcodeStates,
+  recalculateProgress,
+} from '@/lib/neetcode/sync';
 import { NEETCODE_PROBLEMS } from '@/data/neetcode150';
 
 export interface NeetcodeStoreActions {
@@ -119,23 +129,6 @@ export interface NeetcodeStoreActions {
 export interface NeetcodeStoreState extends NeetcodeState, NeetcodeStoreActions {}
 
 /**
- * Creates default initial progress for a problem.
- */
-function createDefaultProgress(problemId: string): ProblemProgress {
-  return {
-    problemId,
-    hasAttempted: false,
-    hasSolvedIndependently: false,
-    hasSolvedWithHints: false,
-    hasSolutionViewed: false,
-    needsReview: false,
-    understandsPattern: false,
-    attempts: [],
-    reviews: [],
-  };
-}
-
-/**
  * Parses a YYYY-MM-DD or date string to an ISO string representing local noon,
  * preventing timezone shift issues.
  */
@@ -150,120 +143,66 @@ function parseDateStringToIso(dateStr?: string): string | undefined {
   return isNaN(parsed.getTime()) ? undefined : parsed.toISOString();
 }
 
-const DEFAULT_SPACED_REPETITION_CONFIG: SpacedRepetitionConfig = {
-  intervals: {
-    4: 30,
-    3: 14,
-    2: 3,
-    1: 1,
-  },
-};
+let isApplyingServerSync = false;
+let hasUnsyncedChanges = false;
+let neetcodeSaveTimeout: ReturnType<typeof setTimeout> | null = null;
+let syncInFlight: Promise<void> | null = null;
 
-const DEFAULT_DAILY_PRACTICE_CONFIG: DailyPracticeConfig = {
-  reviewPercentage: 20,
-  newPercentage: 80,
-  maxProblemsPerSession: 3,
-  maxOverduePerSession: 3,
-};
-
-const DEFAULT_REACTIVATION_CONFIG: ReactivationConfig = {
-  inactivityThresholdDays: 14,
-  diagnosticProblemCount: 8,
-};
+async function pushMergedStateToServer(
+  payload: NeetcodeState,
+  keepalive = false
+): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    const res = await fetch('/api/neetcode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive,
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      hasUnsyncedChanges = true;
+      return;
+    }
+    const data = await res.json();
+    if (data.configured === false) {
+      hasUnsyncedChanges = false;
+      return;
+    }
+    hasUnsyncedChanges = false;
+    if (data.state && !keepalive) {
+      const currentLocal = extractPersistedNeetcodeState(
+        useNeetcodeStore.getState()
+      );
+      const merged = mergeNeetcodeStates(currentLocal, data.state);
+      if (hasNeetcodeStateDifference(currentLocal, merged)) {
+        isApplyingServerSync = true;
+        try {
+          useNeetcodeStore.setState(merged);
+        } finally {
+          isApplyingServerSync = false;
+        }
+      }
+    }
+  } catch (err) {
+    hasUnsyncedChanges = true;
+    console.error('Failed to auto-save NeetCode to Supabase:', err);
+  }
+}
 
 /**
- * Recalculates problem flags, dates, and review scheduling when attempts change.
+ * Flushes any pending debounced NeetCode save immediately (e.g., before tab hide/unload).
  */
-function recalculateProgress(
-  problemId: string,
-  existing: ProblemProgress,
-  config: SpacedRepetitionConfig
-): ProblemProgress {
-  const attempts = existing.attempts || [];
-  const reviews = existing.reviews || [];
-
-  const hasAttempted = attempts.length > 0;
-  const hasSolvedIndependently = attempts.some(
-    (a) => a.outcome === 'solved_independently'
-  );
-  const hasSolvedWithHints = attempts.some(
-    (a) => a.outcome === 'solved_with_hints'
-  );
-  const hasSolutionViewed = attempts.some(
-    (a) => a.outcome === 'solution_viewed'
-  );
-
-  // Chronologically sort attempts
-  const sortedAttempts = [...attempts].sort(
-    (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
-  );
-
-  const firstAttemptDate = sortedAttempts.length > 0 ? sortedAttempts[0].timestamp : undefined;
-  const lastAttemptDate =
-    sortedAttempts.length > 0
-      ? sortedAttempts[sortedAttempts.length - 1].timestamp
-      : undefined;
-
-  // Latest recall rating
-  const lastAttemptWithRecall = [...sortedAttempts]
-    .reverse()
-    .find((a) => a.recallRating !== undefined);
-  const lastReview = reviews.length > 0 ? reviews[reviews.length - 1] : undefined;
-
-  let lastRecallRating: RecallRating | undefined = undefined;
-  let nextReviewDate = existing.nextReviewDate;
-  let needsReview = existing.needsReview;
-
-  if (lastReview) {
-    lastRecallRating = lastReview.recallRating;
-    nextReviewDate = calculateNextReviewDate(
-      lastRecallRating,
-      config,
-      new Date(lastReview.timestamp)
-    );
-    needsReview = lastRecallRating < 3;
-  } else if (lastAttemptWithRecall?.recallRating) {
-    lastRecallRating = lastAttemptWithRecall.recallRating;
-    nextReviewDate = calculateNextReviewDate(
-      lastRecallRating,
-      config,
-      new Date(lastAttemptWithRecall.timestamp)
-    );
-    needsReview = lastRecallRating < 3;
-  } else if (!hasAttempted) {
-    nextReviewDate = undefined;
-    needsReview = false;
+export function flushNeetcodeSave(): void {
+  if (typeof window === 'undefined') return;
+  if (neetcodeSaveTimeout) {
+    clearTimeout(neetcodeSaveTimeout);
+    neetcodeSaveTimeout = null;
+  } else if (!hasUnsyncedChanges) {
+    return;
   }
-
-  // Update completed date
-  let completedDate = existing.completedDate;
-  if (!hasSolvedIndependently && !hasSolvedWithHints) {
-    completedDate = undefined;
-  } else if (!completedDate) {
-    const solvedAttempt = [...sortedAttempts]
-      .reverse()
-      .find(
-        (a) =>
-          a.outcome === 'solved_independently' ||
-          a.outcome === 'solved_with_hints'
-      );
-    if (solvedAttempt) completedDate = solvedAttempt.timestamp;
-  }
-
-  return {
-    ...existing,
-    hasAttempted,
-    hasSolvedIndependently,
-    hasSolvedWithHints,
-    hasSolutionViewed,
-    needsReview,
-    lastRecallRating,
-    nextReviewDate,
-    completedDate,
-    firstAttemptDate,
-    lastAttemptDate,
-    attempts: sortedAttempts,
-  };
+  const payload = extractPersistedNeetcodeState(useNeetcodeStore.getState());
+  void pushMergedStateToServer(payload, true);
 }
 
 export const useNeetcodeStore = create<NeetcodeStoreState>()(
@@ -280,18 +219,25 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
       spacedRepetitionConfig: DEFAULT_SPACED_REPETITION_CONFIG,
       dailyPracticeConfig: DEFAULT_DAILY_PRACTICE_CONFIG,
       reactivationConfig: DEFAULT_REACTIVATION_CONFIG,
+      stateUpdatedAt: undefined,
+      lastResetAt: undefined,
+      configUpdatedAt: undefined,
+      positionUpdatedAt: undefined,
+      deletedAttemptIds: undefined,
+      deletedSessionIds: undefined,
 
       recordAttempt: (problemId, outcome, recallRating, notes, timeSpentMinutes, completedDate) => {
-        let attemptDate = new Date();
+        const wallNowIso = new Date().toISOString();
+        let attemptDate = new Date(wallNowIso);
         if (completedDate) {
           const parsedIso = parseDateStringToIso(completedDate);
           if (parsedIso) attemptDate = new Date(parsedIso);
         }
-        const nowIso = attemptDate.toISOString();
+        const attemptIso = attemptDate.toISOString();
         const attemptId = crypto.randomUUID();
         const attemptRecord: AttemptRecord = {
           id: attemptId,
-          timestamp: nowIso,
+          timestamp: attemptIso,
           outcome,
           recallRating,
           notes,
@@ -329,22 +275,34 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
             needsReview = true;
           }
 
-          const updatedProgress: ProblemProgress = {
+          const updatedRaw: ProblemProgress = {
             ...existing,
             hasAttempted,
             hasSolvedIndependently,
             hasSolvedWithHints,
             hasSolutionViewed,
             needsReview,
+            needsReviewUpdatedAt:
+              recallRating === undefined && (outcome === 'attempted' || outcome === 'solution_viewed')
+                ? wallNowIso
+                : existing.needsReviewUpdatedAt,
             lastRecallRating,
             nextReviewDate,
             completedDate: isSolved
-              ? (completedDate ? nowIso : (existing.completedDate || nowIso))
+              ? (completedDate ? attemptIso : (existing.completedDate || attemptIso))
               : existing.completedDate,
-            firstAttemptDate: existing.firstAttemptDate || nowIso,
-            lastAttemptDate: nowIso,
+            completedDateUpdatedAt:
+              isSolved && completedDate ? wallNowIso : existing.completedDateUpdatedAt,
+            firstAttemptDate: existing.firstAttemptDate || attemptIso,
+            lastAttemptDate: attemptIso,
             attempts: [...(existing.attempts || []), attemptRecord],
           };
+
+          const updatedProgress = recalculateProgress(
+            problemId,
+            updatedRaw,
+            state.spacedRepetitionConfig
+          );
 
           // Advance currentPosition if solved and problem's order >= currentPosition
           let newPosition = state.currentPosition;
@@ -382,7 +340,8 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
             },
             currentPosition: newPosition,
             activeSession: updatedActiveSession,
-            lastActivityDate: nowIso,
+            lastActivityDate: wallNowIso,
+            stateUpdatedAt: wallNowIso,
           };
         });
       },
@@ -419,6 +378,7 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
               [problemId]: updatedProgress,
             },
             lastActivityDate: nowIso,
+            stateUpdatedAt: nowIso,
           };
         });
       },
@@ -428,6 +388,13 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
         set((state) => {
           const existing =
             state.progress[problemId] ?? createDefaultProgress(problemId);
+
+          const hasNotesChange =
+            updates.personalNotes !== undefined ||
+            updates.keyApproach !== undefined ||
+            updates.timeComplexity !== undefined ||
+            updates.spaceComplexity !== undefined ||
+            updates.understandsPattern !== undefined;
 
           const updatedProgress: ProblemProgress = {
             ...existing,
@@ -455,6 +422,11 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
               updates.completedDate !== undefined
                 ? parseDateStringToIso(updates.completedDate)
                 : existing.completedDate,
+            notesUpdatedAt: hasNotesChange ? nowIso : existing.notesUpdatedAt,
+            completedDateUpdatedAt:
+              updates.completedDate !== undefined
+                ? nowIso
+                : existing.completedDateUpdatedAt,
           };
 
           return {
@@ -463,11 +435,13 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
               [problemId]: updatedProgress,
             },
             lastActivityDate: nowIso,
+            stateUpdatedAt: nowIso,
           };
         });
       },
 
       toggleNeedsReview: (problemId) => {
+        const nowIso = new Date().toISOString();
         set((state) => {
           const existing =
             state.progress[problemId] ?? createDefaultProgress(problemId);
@@ -477,8 +451,10 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
               [problemId]: {
                 ...existing,
                 needsReview: !existing.needsReview,
+                needsReviewUpdatedAt: nowIso,
               },
             },
+            stateUpdatedAt: nowIso,
           };
         });
       },
@@ -499,6 +475,7 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
         set({
           activeSession: session,
           lastActivityDate: nowIso,
+          stateUpdatedAt: nowIso,
         });
       },
 
@@ -524,11 +501,13 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
               problems: updatedProblems,
             },
             lastActivityDate: nowIso,
+            stateUpdatedAt: nowIso,
           };
         });
       },
 
       advanceSession: () => {
+        const nowIso = new Date().toISOString();
         set((state) => {
           if (!state.activeSession) return state;
           return {
@@ -539,6 +518,7 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
                 state.activeSession.problems.length
               ),
             },
+            stateUpdatedAt: nowIso,
           };
         });
       },
@@ -595,14 +575,17 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
             sessionHistory: hasActivity ? [...state.sessionHistory, historyEntry] : state.sessionHistory,
             lastReactivationDate: isReactivation ? nowIso : state.lastReactivationDate,
             lastActivityDate: nowIso,
+            stateUpdatedAt: nowIso,
           };
         });
       },
 
       cancelSession: () => {
+        const nowIso = new Date().toISOString();
         set({
           activeSession: null,
-          lastActivityDate: new Date().toISOString(),
+          lastActivityDate: nowIso,
+          stateUpdatedAt: nowIso,
         });
       },
 
@@ -610,10 +593,12 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
         const nowIso = new Date().toISOString();
         set({
           lastActivityDate: nowIso,
+          stateUpdatedAt: nowIso,
         });
       },
 
       updateSpacedRepetitionConfig: (config) => {
+        const nowIso = new Date().toISOString();
         set((state) => ({
           spacedRepetitionConfig: {
             ...state.spacedRepetitionConfig,
@@ -623,42 +608,57 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
               ...(config.intervals || {}),
             },
           },
+          configUpdatedAt: nowIso,
+          stateUpdatedAt: nowIso,
         }));
       },
 
       updateDailyPracticeConfig: (config) => {
+        const nowIso = new Date().toISOString();
         set((state) => ({
           dailyPracticeConfig: {
             ...state.dailyPracticeConfig,
             ...config,
           },
+          configUpdatedAt: nowIso,
+          stateUpdatedAt: nowIso,
         }));
       },
 
       updateReactivationConfig: (config) => {
+        const nowIso = new Date().toISOString();
         set((state) => ({
           reactivationConfig: {
             ...state.reactivationConfig,
             ...config,
           },
+          configUpdatedAt: nowIso,
+          stateUpdatedAt: nowIso,
         }));
       },
 
       dismissReactivation: () => {
+        const nowIso = new Date().toISOString();
         set({
-          reactivationDismissedAt: new Date().toISOString(),
+          reactivationDismissedAt: nowIso,
+          stateUpdatedAt: nowIso,
         });
       },
 
       touchActivity: () => {
+        const nowIso = new Date().toISOString();
         set({
-          lastActivityDate: new Date().toISOString(),
+          lastActivityDate: nowIso,
+          stateUpdatedAt: nowIso,
         });
       },
 
       updatePosition: (position) => {
+        const nowIso = new Date().toISOString();
         set({
           currentPosition: Math.max(1, position),
+          positionUpdatedAt: nowIso,
+          stateUpdatedAt: nowIso,
         });
       },
 
@@ -676,6 +676,7 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
       },
 
       updateAttempt: (problemId, attemptId, updates) => {
+        const nowIso = new Date().toISOString();
         set((state) => {
           const existing = state.progress[problemId];
           if (!existing) return state;
@@ -700,6 +701,7 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
                   ? updates.timeSpentMinutes
                   : att.timeSpentMinutes,
               timestamp,
+              updatedAt: nowIso,
             };
           });
 
@@ -714,12 +716,14 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
               ...state.progress,
               [problemId]: updatedProg,
             },
-            lastActivityDate: new Date().toISOString(),
+            lastActivityDate: nowIso,
+            stateUpdatedAt: nowIso,
           };
         });
       },
 
       deleteAttempt: (problemId, attemptId) => {
+        const nowIso = new Date().toISOString();
         set((state) => {
           const existing = state.progress[problemId];
           if (!existing) return state;
@@ -739,7 +743,12 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
               ...state.progress,
               [problemId]: updatedProg,
             },
-            lastActivityDate: new Date().toISOString(),
+            deletedAttemptIds: {
+              ...(state.deletedAttemptIds || {}),
+              [attemptId]: nowIso,
+            },
+            lastActivityDate: nowIso,
+            stateUpdatedAt: nowIso,
           };
         });
       },
@@ -756,24 +765,44 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
               [problemId]: {
                 ...existing,
                 completedDate: formattedDate,
+                completedDateUpdatedAt: nowIso,
               },
             },
             lastActivityDate: nowIso,
+            stateUpdatedAt: nowIso,
           };
         });
       },
 
       deleteSessionHistoryEntry: (sessionId) => {
+        const nowIso = new Date().toISOString();
         set((state) => ({
           sessionHistory: state.sessionHistory.filter((s) => s.id !== sessionId),
+          deletedSessionIds: {
+            ...(state.deletedSessionIds || {}),
+            [sessionId]: nowIso,
+          },
+          stateUpdatedAt: nowIso,
         }));
       },
 
       clearSessionHistory: () => {
-        set({ sessionHistory: [] });
+        const nowIso = new Date().toISOString();
+        set((state) => {
+          const tombstones = { ...(state.deletedSessionIds || {}) };
+          for (const s of state.sessionHistory) {
+            tombstones[s.id] = nowIso;
+          }
+          return {
+            sessionHistory: [],
+            deletedSessionIds: tombstones,
+            stateUpdatedAt: nowIso,
+          };
+        });
       },
 
       resetAllProgress: () => {
+        const nowIso = new Date().toISOString();
         set({
           progress: {},
           currentPosition: 1,
@@ -782,69 +811,57 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
           lastActivityDate: undefined,
           lastReactivationDate: undefined,
           reactivationDismissedAt: undefined,
+          deletedAttemptIds: undefined,
+          deletedSessionIds: undefined,
+          lastResetAt: nowIso,
+          stateUpdatedAt: nowIso,
         });
       },
 
       syncFromDatabase: async () => {
         if (typeof window === 'undefined') return;
-        try {
-          isHydratingFromDb = true;
-          const res = await fetch('/api/neetcode');
-          if (!res.ok) throw new Error('API error');
-          const data = await res.json();
-          if (data.configured === false) return;
-          const serverState: NeetcodeState | null = data.state;
-          const localProgress = get().progress;
-          const hasLocalData = Object.keys(localProgress || {}).length > 0;
+        if (syncInFlight) return syncInFlight;
 
-          if (serverState && Object.keys(serverState.progress || {}).length > 0) {
-            set({
-              progress: serverState.progress || {},
-              currentPosition: serverState.currentPosition ?? 1,
-              activeSession: serverState.activeSession ?? null,
-              sessionHistory: serverState.sessionHistory ?? [],
-              lastActivityDate: serverState.lastActivityDate,
-              lastReactivationDate: serverState.lastReactivationDate,
-              reactivationDismissedAt: serverState.reactivationDismissedAt,
-              spacedRepetitionConfig: serverState.spacedRepetitionConfig ?? get().spacedRepetitionConfig,
-              dailyPracticeConfig: serverState.dailyPracticeConfig
-                ? {
-                    ...serverState.dailyPracticeConfig,
-                    maxProblemsPerSession:
-                      serverState.dailyPracticeConfig.maxProblemsPerSession === 5
-                        ? 3
-                        : serverState.dailyPracticeConfig.maxProblemsPerSession,
-                  }
-                : get().dailyPracticeConfig,
-              reactivationConfig: serverState.reactivationConfig ?? get().reactivationConfig,
-            });
-          } else if (hasLocalData) {
-            // Local storage has data, SQLite is empty -> push to SQLite!
-            const current = get();
-            await fetch('/api/neetcode', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                progress: current.progress,
-                currentPosition: current.currentPosition,
-                activeSession: current.activeSession,
-                sessionHistory: current.sessionHistory,
-                lastActivityDate: current.lastActivityDate,
-                lastReactivationDate: current.lastReactivationDate,
-                reactivationDismissedAt: current.reactivationDismissedAt,
-                spacedRepetitionConfig: current.spacedRepetitionConfig,
-                dailyPracticeConfig: current.dailyPracticeConfig,
-                reactivationConfig: current.reactivationConfig,
-              }),
-            });
+        syncInFlight = (async () => {
+          try {
+            const res = await fetch('/api/neetcode', { cache: 'no-store' });
+            if (!res.ok) throw new Error('API error');
+            const data = await res.json();
+            if (data.configured === false) return;
+
+            const serverState = data.state as Partial<NeetcodeState> | null;
+            const currentLocal = extractPersistedNeetcodeState(get());
+            const merged = mergeNeetcodeStates(currentLocal, serverState);
+
+            if (hasNeetcodeStateDifference(currentLocal, merged)) {
+              isApplyingServerSync = true;
+              try {
+                set(merged);
+              } finally {
+                isApplyingServerSync = false;
+              }
+            }
+
+            const serverNeedsUpdate =
+              !serverState || hasNeetcodeStateDifference(serverState, merged);
+            if (serverNeedsUpdate || hasUnsyncedChanges) {
+              const hasAnyData =
+                Object.keys(merged.progress || {}).length > 0 ||
+                (merged.sessionHistory || []).length > 0 ||
+                Boolean(merged.activeSession) ||
+                Boolean(merged.lastResetAt);
+              if (hasAnyData || serverState) {
+                await pushMergedStateToServer(merged);
+              }
+            }
+          } catch (err) {
+            console.error('Error syncing NeetCode state with Supabase:', err);
+          } finally {
+            syncInFlight = null;
           }
-        } catch (err) {
-          console.error('Error syncing NeetCode state with SQLite:', err);
-        } finally {
-          setTimeout(() => {
-            isHydratingFromDb = false;
-          }, 500);
-        }
+        })();
+
+        return syncInFlight;
       },
     }),
     {
@@ -857,39 +874,20 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
         }
         return state as NeetcodeStoreState;
       },
-      onRehydrateStorage: () => (state) => {
-        if (state && state.dailyPracticeConfig?.maxProblemsPerSession === 5) {
-          state.updateDailyPracticeConfig({ maxProblemsPerSession: 3 });
-        }
-      },
     }
   )
 );
 
-let isHydratingFromDb = false;
-let neetcodeSaveTimeout: ReturnType<typeof setTimeout> | null = null;
-
 if (typeof window !== 'undefined') {
-  useNeetcodeStore.subscribe((state) => {
-    if (isHydratingFromDb) return;
+  useNeetcodeStore.subscribe((state, prevState) => {
+    if (isApplyingServerSync) return;
+    if (!hasNeetcodeStateDifference(state, prevState)) return;
+    hasUnsyncedChanges = true;
     if (neetcodeSaveTimeout) clearTimeout(neetcodeSaveTimeout);
     neetcodeSaveTimeout = setTimeout(() => {
-      fetch('/api/neetcode', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          progress: state.progress,
-          currentPosition: state.currentPosition,
-          activeSession: state.activeSession,
-          sessionHistory: state.sessionHistory,
-          lastActivityDate: state.lastActivityDate,
-          lastReactivationDate: state.lastReactivationDate,
-          reactivationDismissedAt: state.reactivationDismissedAt,
-          spacedRepetitionConfig: state.spacedRepetitionConfig,
-          dailyPracticeConfig: state.dailyPracticeConfig,
-          reactivationConfig: state.reactivationConfig,
-        }),
-      }).catch((err) => console.error('Failed to auto-save NeetCode to SQLite:', err));
+      neetcodeSaveTimeout = null;
+      const payload = extractPersistedNeetcodeState(useNeetcodeStore.getState());
+      void pushMergedStateToServer(payload);
     }, 500);
   });
 }

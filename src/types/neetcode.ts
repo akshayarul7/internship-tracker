@@ -106,6 +106,8 @@ export interface AttemptRecord {
   timeSpentMinutes?: number;
   /** Notes recorded during or after the attempt */
   notes?: string;
+  /** ISO date string when this attempt was last modified */
+  updatedAt?: string;
 }
 
 /**
@@ -179,6 +181,14 @@ export interface ProblemProgress {
   attempts: AttemptRecord[];
   /** Full list of chronological spaced repetition reviews */
   reviews: ReviewRecord[];
+
+  // Sync metadata (optional, backwards-compatible)
+  /** ISO date string when notes/approach/complexity/understandsPattern were last updated */
+  notesUpdatedAt?: string;
+  /** ISO date string when completedDate was last manually updated */
+  completedDateUpdatedAt?: string;
+  /** ISO date string when needsReview was last manually toggled */
+  needsReviewUpdatedAt?: string;
 }
 
 // ==========================================
@@ -318,6 +328,19 @@ export interface NeetcodeState {
 
   /** Date when reactivation prompt was dismissed (ISO date string) */
   reactivationDismissedAt?: string;
+
+  /** ISO date string when any user state was last modified */
+  stateUpdatedAt?: string;
+  /** ISO date string when resetAllProgress was last invoked */
+  lastResetAt?: string;
+  /** ISO date string when settings/configs were last updated */
+  configUpdatedAt?: string;
+  /** ISO date string when currentPosition was manually updated */
+  positionUpdatedAt?: string;
+  /** Tombstones for explicitly deleted attempts (attemptId -> deletedAt ISO string) */
+  deletedAttemptIds?: Record<string, string>;
+  /** Tombstones for explicitly deleted session history entries (sessionId -> deletedAt ISO string) */
+  deletedSessionIds?: Record<string, string>;
 }
 
 // ==========================================

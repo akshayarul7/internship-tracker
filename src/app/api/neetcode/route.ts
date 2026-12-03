@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getSupabase } from '@/lib/supabase';
+import { mergeNeetcodeStates } from '@/lib/neetcode/sync';
 import type { NeetcodeState } from '@/types/neetcode';
 
 export const dynamic = 'force-dynamic';
@@ -48,8 +49,8 @@ export async function POST(request: Request) {
       .eq('id', 'main')
       .maybeSingle();
 
-    const existingData = existingRow?.data || {};
-    const mergedData = { ...existingData, ...updates };
+    const existingData = (existingRow?.data || {}) as Partial<NeetcodeState>;
+    const mergedData = mergeNeetcodeStates(updates, existingData);
 
     const { error } = await supabase.from('neetcode_state').upsert({
       id: 'main',
@@ -62,7 +63,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    return NextResponse.json({ success: true });
+    return NextResponse.json({ success: true, state: mergedData });
   } catch (error) {
     console.error('Error saving NeetCode state to Supabase:', error);
     return NextResponse.json(
