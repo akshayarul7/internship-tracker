@@ -112,6 +112,20 @@ assert(state8.activeSession === null, 'Active session cleared after ending');
 assert(state8.sessionHistory.length === 1, 'Session logged in sessionHistory');
 assert(state8.sessionHistory[0].problemsCompleted === 1, 'Logged 1 problem completed');
 
+// 7. Edit attempt notes & clear optional fields
+const attemptToEdit = state8.progress['contains-duplicate'].attempts[0];
+useNeetcodeStore.getState().updateAttempt('contains-duplicate', attemptToEdit.id, {
+  notes: 'Edited note for previous attempt',
+  recallRating: undefined,
+  timeSpentMinutes: undefined,
+});
+const state9 = useNeetcodeStore.getState();
+const editedAttempt = state9.progress['contains-duplicate'].attempts[0];
+assert(editedAttempt.notes === 'Edited note for previous attempt', 'Attempt notes updated via updateAttempt');
+assert(editedAttempt.recallRating === undefined, 'Attempt recallRating cleared to undefined');
+assert(editedAttempt.timeSpentMinutes === undefined, 'Attempt timeSpentMinutes cleared to undefined');
+assert(editedAttempt.updatedAt !== undefined, 'Attempt updatedAt stamped on edit');
+
 // Cleanup
 useNeetcodeStore.getState().resetAllProgress();
 

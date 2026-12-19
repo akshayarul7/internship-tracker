@@ -63,6 +63,16 @@ export default function ProblemDetailModal({ problem, onClose, onLogAttempt }: P
   const [editTimeSpent, setEditTimeSpent] = useState('');
   const [editNotes, setEditNotes] = useState('');
 
+  const handleStartEditNotes = () => {
+    setPersonalNotes(prog?.personalNotes || '');
+    setKeyApproach(prog?.keyApproach || '');
+    setTimeComplexity(prog?.timeComplexity || '');
+    setSpaceComplexity(prog?.spaceComplexity || '');
+    setUnderstandsPattern(prog?.understandsPattern || false);
+    setCompletedDate(prog?.completedDate ? getLocalDateString(prog.completedDate) : '');
+    setEditing(true);
+  };
+
   const handleSaveNotes = () => {
     store.updateProblemNotes(problem.id, {
       personalNotes,
@@ -311,7 +321,7 @@ export default function ProblemDetailModal({ problem, onClose, onLogAttempt }: P
             <div className="flex items-center justify-between p-4 border-b dark:border-zinc-800">
               <h3 className="font-medium text-sm">Notes & Approach</h3>
               <button
-                onClick={() => editing ? handleSaveNotes() : setEditing(true)}
+                onClick={() => editing ? handleSaveNotes() : handleStartEditNotes()}
                 className="flex items-center gap-1 text-sm text-blue-600 dark:text-blue-400 hover:underline"
               >
                 {editing ? <><Save size={14} /> Save</> : <><Edit3 size={14} /> Edit</>}

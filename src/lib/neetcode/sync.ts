@@ -140,10 +140,11 @@ export function recalculateProgress(
       config,
       new Date(lastAttemptWithRecall.timestamp)
     );
-    latestRecallSourceMs = toMs(
-      lastAttemptWithRecall.updatedAt || lastAttemptWithRecall.timestamp
-    );
-    if (toMs(existing.needsReviewUpdatedAt) <= latestRecallSourceMs) {
+    const attemptSourceMs = lastAttemptWithRecall.updatedAt
+      ? toMs(lastAttemptWithRecall.updatedAt)
+      : 0;
+    const needsRevMs = toMs(existing.needsReviewUpdatedAt);
+    if (needsRevMs === 0 || (attemptSourceMs > 0 && needsRevMs <= attemptSourceMs)) {
       needsReview = lastRecallRating < 3;
     }
   } else if (!hasAttempted) {
@@ -275,8 +276,16 @@ function mergeProblemProgress(
       attemptMap.set(att.id, att);
       return;
     }
-    const existingMs = toMs(existing.updatedAt) || toMs(existing.timestamp);
-    const incomingMs = toMs(att.updatedAt) || toMs(att.timestamp);
+    const existingEditMs = toMs(existing.updatedAt);
+    const incomingEditMs = toMs(att.updatedAt);
+    if (existingEditMs !== incomingEditMs) {
+      if (incomingEditMs > existingEditMs) {
+        attemptMap.set(att.id, att);
+      }
+      return;
+    }
+    const existingMs = toMs(existing.timestamp);
+    const incomingMs = toMs(att.timestamp);
     if (incomingMs > existingMs) {
       attemptMap.set(att.id, att);
     } else if (incomingMs === existingMs && (fromA ? aIsNewer : !aIsNewer)) {

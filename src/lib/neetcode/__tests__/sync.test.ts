@@ -213,4 +213,69 @@ assert(
   'Explicit reset discards older pre-reset state'
 );
 
+// 6. Edited attempt with updatedAt < local-noon timestamp MUST beat unedited server attempt
+const uneditedAttemptServer: NeetcodeState = {
+  ...baseConfig,
+  currentPosition: 10,
+  activeSession: null,
+  sessionHistory: [],
+  stateUpdatedAt: '2026-12-19T19:30:00.000Z',
+  progress: {
+    'valid-palindrome': {
+      problemId: 'valid-palindrome',
+      hasAttempted: true,
+      hasSolvedIndependently: true,
+      hasSolvedWithHints: false,
+      hasSolutionViewed: false,
+      needsReview: false,
+      understandsPattern: false,
+      lastRecallRating: 4,
+      completedDate: '2026-12-19T20:00:00.000Z',
+      firstAttemptDate: '2026-12-19T20:00:00.000Z',
+      lastAttemptDate: '2026-12-19T20:00:00.000Z',
+      attempts: [
+        {
+          id: 'att-noon',
+          timestamp: '2026-12-19T20:00:00.000Z',
+          outcome: 'solved_independently',
+          recallRating: 4,
+          notes: 'old notes',
+        },
+      ],
+      reviews: [],
+    },
+  },
+};
+
+const editedAttemptLocal: NeetcodeState = {
+  ...uneditedAttemptServer,
+  stateUpdatedAt: '2026-12-19T19:37:52.000Z',
+  progress: {
+    'valid-palindrome': {
+      ...uneditedAttemptServer.progress['valid-palindrome'],
+      attempts: [
+        {
+          id: 'att-noon',
+          timestamp: '2026-12-19T20:00:00.000Z',
+          outcome: 'solved_independently',
+          recallRating: 4,
+          notes: 'updated notes from 11:37 AM PST',
+          updatedAt: '2026-12-19T19:37:52.000Z',
+        },
+      ],
+    },
+  },
+};
+
+const mergedEdited = mergeNeetcodeStates(editedAttemptLocal, uneditedAttemptServer);
+const mergedEditedReverse = mergeNeetcodeStates(uneditedAttemptServer, editedAttemptLocal);
+assert(
+  mergedEdited.progress['valid-palindrome'].attempts[0].notes === 'updated notes from 11:37 AM PST',
+  'Edited attempt notes win even when updatedAt is earlier than local-noon timestamp (local first)'
+);
+assert(
+  mergedEditedReverse.progress['valid-palindrome'].attempts[0].notes === 'updated notes from 11:37 AM PST',
+  'Edited attempt notes win even when updatedAt is earlier than local-noon timestamp (server first)'
+);
+
 console.log('\n🎉 ALL SYNC & MERGE VERIFICATION CHECKS PASSED!\n');

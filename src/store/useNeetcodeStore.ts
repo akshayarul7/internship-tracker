@@ -285,6 +285,7 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
           recallRating,
           notes,
           timeSpentMinutes,
+          updatedAt: wallNowIso,
         };
 
         set((state) => {
@@ -735,12 +736,12 @@ export const useNeetcodeStore = create<NeetcodeStoreState>()(
               ...att,
               outcome: updates.outcome ?? att.outcome,
               recallRating:
-                updates.recallRating !== undefined
+                'recallRating' in updates
                   ? updates.recallRating
                   : att.recallRating,
-              notes: updates.notes !== undefined ? updates.notes : att.notes,
+              notes: 'notes' in updates ? updates.notes : att.notes,
               timeSpentMinutes:
-                updates.timeSpentMinutes !== undefined
+                'timeSpentMinutes' in updates
                   ? updates.timeSpentMinutes
                   : att.timeSpentMinutes,
               timestamp,
