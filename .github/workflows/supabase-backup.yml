@@ -1,0 +1,142 @@
+name: Automated Supabase Backup
+
+on:
+  schedule:
+    # Daily at 09:00 UTC (1:00 AM PST / 2:00 AM PDT)
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+    inputs:
+      retention_days:
+        description: 'Backup retention in days'
+        required: false
+        default: '30'
+
+permissions:
+  contents: read
+  actions: read
+  issues: write
+
+jobs:
+  backup:
+    name: Encrypted Daily DB Backup
+    runs-on: ubuntu-latest
+    env:
+      BACKUP_DIR: ${{ runner.temp }}/supabase-backups
+      BACKUP_RETENTION_DAYS: ${{ github.event.inputs.retention_days || '30' }}
+      SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+      BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+      VERIFY_DB_URL: ${{ secrets.VERIFY_DB_URL }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate required secrets
+        run: |
+          if [ -z "${SUPABASE_DB_URL}" ] || [ -z "${BACKUP_ENCRYPTION_KEY}" ]; then
+            echo "ERROR: Set SUPABASE_DB_URL and BACKUP_ENCRYPTION_KEY in GitHub Repository Secrets." >&2
+            exit 1
+          fi
+
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+
+      - name: Create encrypted backup
+        id: run_backup
+        run: |
+          chmod +x scripts/db/*.sh
+          BACKUP_FILE="$(./scripts/db/backup.sh | tail -n 1)"
+          echo "backup_file=${BACKUP_FILE}" >> "${GITHUB_OUTPUT}"
+
+      - name: Verify backup integrity
+        run: |
+          ./scripts/db/verify-backup.sh "${{ steps.run_backup.outputs.backup_file }}"
+
+      - name: Upload encrypted backup artifact (independent storage)
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-backup-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/supabase-backups/supabase-backup-*.sql.gz.enc
+            ${{ runner.temp }}/supabase-backups/supabase-backup-*.sha256
+            ${{ runner.temp }}/supabase-backups/supabase-backup-*.manifest.json
+            ${{ runner.temp }}/supabase-backups/backup.log
+          retention-days: ${{ fromJSON(github.event.inputs.retention_days || '30') }}
+          if-no-files-found: error
+
+      - name: Optional S3/Cloudflare R2 off-site upload
+        if: ${{ env.S3_BUCKET != '' }}
+        env:
+          S3_BUCKET: ${{ secrets.S3_BUCKET }}
+          S3_ENDPOINT: ${{ secrets.S3_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_REGION: ${{ secrets.AWS_REGION || 'auto' }}
+        run: |
+          ENDPOINT_FLAG=""
+          if [ -n "${S3_ENDPOINT}" ]; then
+            ENDPOINT_FLAG="--endpoint-url ${S3_ENDPOINT}"
+          fi
+          aws s3 cp "${{ runner.temp }}/supabase-backups/" "s3://${S3_BUCKET}/supabase-backups/" \
+            --recursive --exclude "*" --include "supabase-backup-*" ${ENDPOINT_FLAG}
+
+      - name: Open GitHub Issue on backup failure
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const title = `🚨 Supabase Backup Failed (run #${context.runNumber})`;
+            const body = [
+              `The scheduled Supabase backup workflow failed.`,
+              ``,
+              `- **Workflow run:** ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              `- **Timestamp (UTC):** ${new Date().toISOString()}`,
+              ``,
+              `Please inspect the Actions logs (no credentials or row data are logged).`,
+            ].join('\n');
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title,
+              body,
+              labels: ['backup-failure'],
+            });
+
+  freshness-check:
+    name: Monitor Backup Freshness (36h)
+    runs-on: ubuntu-latest
+    if: always()
+    needs: backup
+    steps:
+      - name: Check latest successful backup artifact age
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const maxAgeHours = 36;
+            const res = await github.rest.actions.listArtifactsForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              per_page: 20,
+            });
+            const backups = res.data.artifacts
+              .filter(a => a.name.startsWith('supabase-backup-') && !a.expired)
+              .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
+            if (backups.length === 0) {
+              core.setFailed('ALERT: No active Supabase backup artifacts found.');
+              return;
+            }
+            const newest = backups[0];
+            const ageHours = (Date.now() - new Date(newest.created_at).getTime()) / (1000 * 60 * 60);
+            console.log(`Newest backup: ${newest.name} (${ageHours.toFixed(1)}h old, threshold ${maxAgeHours}h)`);
+            if (ageHours > maxAgeHours) {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title: `⚠️ Stale Supabase Backup Alert (${ageHours.toFixed(0)}h old)`,
+                body: `No fresh Supabase backup has been uploaded in the last ${maxAgeHours} hours. Latest: ${newest.name} (${newest.created_at}).`,
+              });
+              core.setFailed(`Latest backup is ${ageHours.toFixed(1)}h old (threshold: ${maxAgeHours}h).`);
+            }

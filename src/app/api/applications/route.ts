@@ -11,10 +11,21 @@ export async function GET() {
   }
 
   try {
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from('applications')
       .select('*')
+      .is('deleted_at', null)
       .order('createdAt', { ascending: false });
+
+    // Backwards-compatible fallback before migration 001 is applied
+    if (error && error.code === '42703') {
+      const fallback = await supabase
+        .from('applications')
+        .select('*')
+        .order('createdAt', { ascending: false });
+      data = fallback.data;
+      error = fallback.error;
+    }
 
     if (error) {
       console.error('Supabase fetch applications error:', error);
@@ -85,13 +96,26 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ error: 'Missing application id' }, { status: 400 });
     }
 
-    const { error } = await supabase.from('applications').delete().eq('id', id);
+    // Soft delete when migration 001 (deleted_at) is present
+    let softDeleted = true;
+    let { error } = await supabase
+      .from('applications')
+      .update({ deleted_at: new Date().toISOString() })
+      .eq('id', id);
+
+    // Backwards-compatible fallback before migration 001 is applied
+    if (error && error.code === '42703') {
+      softDeleted = false;
+      const fallback = await supabase.from('applications').delete().eq('id', id);
+      error = fallback.error;
+    }
+
     if (error) {
       console.error('Supabase delete application error:', error);
       return NextResponse.json({ error: error.message }, { status: 500 });
     }
 
-    return NextResponse.json({ success: true, id });
+    return NextResponse.json({ success: true, id, softDeleted });
   } catch (error) {
     console.error('Error deleting application from Supabase:', error);
     return NextResponse.json(

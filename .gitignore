@@ -46,3 +46,11 @@ next-env.d.ts
 *.db-journal
 *.db-wal
 *.db-shm
+
+# database backups & temporary restore artifacts (never commit)
+/backups
+/restore-tmp
+*.sql.gz
+*.sql.gz.enc
+*.sha256
+*.manifest.json
