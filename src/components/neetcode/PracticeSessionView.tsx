@@ -50,20 +50,23 @@ export default function PracticeSessionView({ onNavigate }: PracticeSessionViewP
   }, [progress, dailyPracticeConfig, currentPosition, store]);
 
   const startReviewSession = useCallback(() => {
-    const { dueToday, overdue } = getDueProblems(progress);
-    const allDue = [...overdue, ...dueToday];
+    const { dueToday: rawDueToday, overdue: rawOverdue } = getDueProblems(progress);
+    const isNotHard = (id: string) => problemsMap.get(id)?.difficulty !== 'Hard';
+    const overdueList = rawOverdue.filter(isNotHard);
+    const dueTodayList = rawDueToday.filter(isNotHard);
+    const allDue = [...overdueList, ...dueTodayList];
     if (allDue.length === 0) return;
 
     const sessionProblems: SessionProblem[] = allDue.slice(0, 10).map(id => ({
       problemId: id,
       type: 'review' as const,
-      reason: overdue.includes(id) ? 'Overdue for review' : 'Due for review today',
+      reason: overdueList.includes(id) ? 'Overdue for review' : 'Due for review today',
       completed: false,
     }));
 
     store.startSession('review', sessionProblems);
     store.touchActivity();
-  }, [progress, store]);
+  }, [progress, problemsMap, store]);
 
   const handleEndSession = useCallback(() => {
     if (activeSession && window.confirm('End this session? Your recorded attempts are already saved.')) {
@@ -96,7 +99,29 @@ export default function PracticeSessionView({ onNavigate }: PracticeSessionViewP
     };
   }, [activeSession]);
 
-  const { dueToday, overdue } = useMemo(() => getDueProblems(progress), [progress]);
+  const { dueToday, overdue } = useMemo(() => {
+    const raw = getDueProblems(progress);
+    const isNotHard = (id: string) => problemsMap.get(id)?.difficulty !== 'Hard';
+    return {
+      dueToday: raw.dueToday.filter(isNotHard),
+      overdue: raw.overdue.filter(isNotHard),
+    };
+  }, [progress, problemsMap]);
+
+  const nextPracticeProblem = useMemo(() => {
+    const isSolved = (id: string) => {
+      const p = progress[id];
+      return Boolean(p?.hasSolvedIndependently || p?.hasSolvedWithHints);
+    };
+    const eligible = NEETCODE_PROBLEMS.filter(
+      (p) => p.difficulty !== 'Hard' && !isSolved(p.id)
+    ).sort((a, b) => a.order - b.order);
+    return (
+      eligible.find((p) => p.order >= currentPosition) ||
+      eligible[0] ||
+      null
+    );
+  }, [progress, currentPosition]);
 
   // If no active session, show the session launcher
   if (!activeSession) {
@@ -147,8 +172,8 @@ export default function PracticeSessionView({ onNavigate }: PracticeSessionViewP
           />
           <InfoCard
             title="Next Problem"
-            value={`#${currentPosition}`}
-            subtitle={problemsMap.get(NEETCODE_PROBLEMS.find(p => p.order === currentPosition)?.id || '')?.name || 'Roadmap complete'}
+            value={nextPracticeProblem ? `#${nextPracticeProblem.order}` : 'Done'}
+            subtitle={nextPracticeProblem?.name || 'All Easy & Medium complete'}
             color="green"
           />
         </div>

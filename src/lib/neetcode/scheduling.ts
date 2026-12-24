@@ -443,22 +443,32 @@ export function generateDailySession(
   const maxOverdue =
     config.maxOverduePerSession !== undefined ? config.maxOverduePerSession : 3;
 
-  // 1. Gather all due / overdue review candidates
+  const difficultyMap = new Map<string, string>();
+  for (const p of NEETCODE_PROBLEMS) {
+    difficultyMap.set(p.id, p.difficulty);
+  }
+  const isHardProblem = (id: string) => difficultyMap.get(id) === 'Hard';
+
+  // 1. Gather all due / overdue review candidates (excluding Hard problems)
   const { dueToday, overdue } = getDueProblems(progress, today);
-  const reviewCandidateIds = Array.from(new Set([...overdue, ...dueToday]));
+  const reviewCandidateIds = Array.from(new Set([...overdue, ...dueToday])).filter(
+    (id) => !isHardProblem(id)
+  );
 
   // Sort reviews by priority descending
   reviewCandidateIds.sort(
     (a, b) => getReviewPriority(progress[b], today) - getReviewPriority(progress[a], today)
   );
 
-  // 2. Identify new problems from currentPosition onward
+  // 2. Identify new problems from currentPosition onward (excluding Hard problems)
   const isProblemSolved = (id: string) => {
     const p = progress[id];
     return Boolean(p?.hasSolvedIndependently || p?.hasSolvedWithHints);
   };
 
-  const sortedRoadmap = [...NEETCODE_PROBLEMS].sort((a, b) => a.order - b.order);
+  const sortedRoadmap = [...NEETCODE_PROBLEMS]
+    .filter((p) => p.difficulty !== 'Hard')
+    .sort((a, b) => a.order - b.order);
 
   // Candidate new problems: starting at currentPosition onward, then wrapping before if needed
   const newCandidateProblems = sortedRoadmap

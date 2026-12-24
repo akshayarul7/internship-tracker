@@ -187,4 +187,33 @@ assert(reviewProblemsInSession.length <= dailyConfig.maxOverduePerSession, 'Over
 assert(newProblemsInSession.length > 0, 'New problems included in daily session');
 assert(newProblemsInSession[0].problemId === NEETCODE_PROBLEMS[40].id, `First new problem matches currentPosition #41 (${NEETCODE_PROBLEMS[40].id})`);
 
+// Verify Hard problems are excluded from daily sessions (both review and new)
+const hardProblem = NEETCODE_PROBLEMS.find(p => p.difficulty === 'Hard');
+assert(Boolean(hardProblem), 'Hard problem exists in catalog');
+const hardProgress: Record<string, ProblemProgress> = {
+  [hardProblem!.id]: {
+    problemId: hardProblem!.id,
+    hasAttempted: true,
+    hasSolvedIndependently: false,
+    hasSolvedWithHints: false,
+    hasSolutionViewed: true,
+    needsReview: true,
+    understandsPattern: false,
+    lastRecallRating: 1,
+    nextReviewDate: new Date(today.getTime() - 5 * 24 * 60 * 60 * 1000).toISOString(),
+    attempts: [],
+    reviews: [],
+  },
+};
+const sessionExcludingHard = generateDailySession(
+  hardProgress,
+  { ...dailyConfig, maxProblemsPerSession: 10 },
+  hardProblem!.order,
+  today
+);
+assert(
+  sessionExcludingHard.every(s => NEETCODE_PROBLEMS.find(p => p.id === s.problemId)?.difficulty !== 'Hard'),
+  'Daily session excludes Hard problems from both review and new queues'
+);
+
 console.log('\n🎉 ALL 18 VERIFICATION CHECKS PASSED!\n');
