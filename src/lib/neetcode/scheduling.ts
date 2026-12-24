@@ -460,11 +460,22 @@ export function generateDailySession(
     (a, b) => getReviewPriority(progress[b], today) - getReviewPriority(progress[a], today)
   );
 
-  // 2. Identify new problems from currentPosition onward (excluding Hard problems)
+  // 2. Identify new problems from currentPosition onward (excluding Hard problems,
+  // problems already in review queue, and attempted/solution-viewed problems already
+  // scheduled for a future review date)
+  const reviewCandidateSet = new Set(reviewCandidateIds);
   const isProblemSolved = (id: string) => {
     const p = progress[id];
     return Boolean(p?.hasSolvedIndependently || p?.hasSolvedWithHints);
   };
+  const isScheduledForFutureReview = (id: string) => {
+    const nextReviewDate = progress[id]?.nextReviewDate;
+    return Boolean(nextReviewDate && !isReviewDue(nextReviewDate, today));
+  };
+  const isEligibleNewProblem = (id: string) =>
+    !isProblemSolved(id) &&
+    !reviewCandidateSet.has(id) &&
+    !isScheduledForFutureReview(id);
 
   const sortedRoadmap = [...NEETCODE_PROBLEMS]
     .filter((p) => p.difficulty !== 'Hard')
@@ -472,8 +483,8 @@ export function generateDailySession(
 
   // Candidate new problems: starting at currentPosition onward, then wrapping before if needed
   const newCandidateProblems = sortedRoadmap
-    .filter((p) => !isProblemSolved(p.id) && p.order >= currentPosition)
-    .concat(sortedRoadmap.filter((p) => !isProblemSolved(p.id) && p.order < currentPosition));
+    .filter((p) => isEligibleNewProblem(p.id) && p.order >= currentPosition)
+    .concat(sortedRoadmap.filter((p) => isEligibleNewProblem(p.id) && p.order < currentPosition));
 
   // 3. Determine problem quota distribution based on percentages and caps
   const reviewPercentage = config.reviewPercentage ?? 20;

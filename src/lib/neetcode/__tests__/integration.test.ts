@@ -216,4 +216,27 @@ assert(
   'Daily session excludes Hard problems from both review and new queues'
 );
 
+// Verify solution_viewed with future nextReviewDate does not repeat immediately as "new"
+const lruProgress: Record<string, ProblemProgress> = {
+  'lru-cache': {
+    problemId: 'lru-cache',
+    hasAttempted: true,
+    hasSolvedIndependently: false,
+    hasSolvedWithHints: false,
+    hasSolutionViewed: true,
+    needsReview: true,
+    understandsPattern: false,
+    lastRecallRating: 2,
+    nextReviewDate: new Date(today.getTime() + 3 * 24 * 60 * 60 * 1000).toISOString(),
+    attempts: [],
+    reviews: [],
+  },
+};
+const lruOrder = NEETCODE_PROBLEMS.find(p => p.id === 'lru-cache')!.order;
+const nextSessionAfterLru = generateDailySession(lruProgress, dailyConfig, lruOrder, today);
+assert(
+  nextSessionAfterLru.every(s => s.problemId !== 'lru-cache'),
+  'solution_viewed problem with future nextReviewDate does not repeat as new before its review date'
+);
+
 console.log('\n🎉 ALL 18 VERIFICATION CHECKS PASSED!\n');
