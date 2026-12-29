@@ -239,4 +239,33 @@ assert(
   'solution_viewed problem with future nextReviewDate does not repeat as new before its review date'
 );
 
+// Verify once Trees are done, Heap / Priority Queue comes first, then Graphs, before Tries/Backtracking
+const treesDoneProgress: Record<string, ProblemProgress> = {};
+for (const p of NEETCODE_PROBLEMS) {
+  if (p.category === 'Trees' && p.difficulty !== 'Hard') {
+    treesDoneProgress[p.id] = {
+      problemId: p.id,
+      hasAttempted: true,
+      hasSolvedIndependently: true,
+      hasSolvedWithHints: false,
+      hasSolutionViewed: false,
+      needsReview: false,
+      understandsPattern: true,
+      lastRecallRating: 4,
+      nextReviewDate: new Date(today.getTime() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      attempts: [],
+      reviews: [],
+    };
+  }
+}
+const afterTreesSession = generateDailySession(treesDoneProgress, { ...dailyConfig, maxProblemsPerSession: 20 }, 60, today);
+const afterTreesCategories = afterTreesSession.map(s => NEETCODE_PROBLEMS.find(p => p.id === s.problemId)?.category);
+const firstHeapIdx = afterTreesCategories.indexOf('Heap / Priority Queue');
+const firstGraphIdx = afterTreesCategories.indexOf('Graphs');
+const lastHeapIdx = afterTreesCategories.lastIndexOf('Heap / Priority Queue');
+const firstTriesIdx = afterTreesCategories.indexOf('Tries');
+assert(firstHeapIdx === 0, 'After Trees, first practice problem is Heap / Priority Queue');
+assert(firstGraphIdx === lastHeapIdx + 1, 'Graphs come immediately after Heap / Priority Queue');
+assert(firstTriesIdx > firstGraphIdx || firstTriesIdx === -1, 'Tries come only after Heap / Priority Queue and Graphs');
+
 console.log('\n🎉 ALL 18 VERIFICATION CHECKS PASSED!\n');

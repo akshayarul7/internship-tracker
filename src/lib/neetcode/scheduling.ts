@@ -419,6 +419,66 @@ export function isInactive(
   return elapsedDays >= thresholdDays;
 }
 
+const PRIORITY_CATEGORIES_AFTER_TREES = ['Heap / Priority Queue', 'Graphs'] as const;
+
+/**
+ * Returns eligible new (non-Hard, unsolved, not due/future-scheduled) practice problems.
+ * Once all Easy & Medium Trees problems are completed or scheduled for review,
+ * prioritizes "Heap / Priority Queue" first, then "Graphs", before remaining categories.
+ */
+export function getOrderedNewPracticeCandidates(
+  progress: Record<string, ProblemProgress>,
+  currentPosition: number,
+  currentDate?: Date
+) {
+  const today = currentDate ? new Date(currentDate) : new Date();
+  const { dueToday, overdue } = getDueProblems(progress, today);
+  const reviewCandidateSet = new Set([...overdue, ...dueToday]);
+
+  const isProblemSolved = (id: string) => {
+    const p = progress[id];
+    return Boolean(p?.hasSolvedIndependently || p?.hasSolvedWithHints);
+  };
+  const isScheduledForFutureReview = (id: string) => {
+    const nextReviewDate = progress[id]?.nextReviewDate;
+    return Boolean(nextReviewDate && !isReviewDue(nextReviewDate, today));
+  };
+  const isEligibleNewProblem = (id: string) =>
+    !isProblemSolved(id) &&
+    !reviewCandidateSet.has(id) &&
+    !isScheduledForFutureReview(id);
+
+  const sortedRoadmap = [...NEETCODE_PROBLEMS]
+    .filter((p) => p.difficulty !== 'Hard')
+    .sort((a, b) => a.order - b.order);
+
+  const defaultCandidates = sortedRoadmap
+    .filter((p) => isEligibleNewProblem(p.id) && p.order >= currentPosition)
+    .concat(sortedRoadmap.filter((p) => isEligibleNewProblem(p.id) && p.order < currentPosition));
+
+  const treesProblems = sortedRoadmap.filter((p) => p.category === 'Trees');
+  const treesDone =
+    treesProblems.length > 0 && treesProblems.every((p) => !isEligibleNewProblem(p.id));
+
+  if (!treesDone) {
+    return defaultCandidates;
+  }
+
+  const prioritized: typeof defaultCandidates = [];
+  const prioritizedSet = new Set<string>();
+
+  for (const category of PRIORITY_CATEGORIES_AFTER_TREES) {
+    for (const p of sortedRoadmap) {
+      if (p.category === category && isEligibleNewProblem(p.id)) {
+        prioritized.push(p);
+        prioritizedSet.add(p.id);
+      }
+    }
+  }
+
+  return prioritized.concat(defaultCandidates.filter((p) => !prioritizedSet.has(p.id)));
+}
+
 /**
  * 8. Generates a daily practice session mixing review and new roadmap problems.
  * - Review problems: selected from due/overdue, limited by config.maxOverduePerSession
@@ -460,31 +520,13 @@ export function generateDailySession(
     (a, b) => getReviewPriority(progress[b], today) - getReviewPriority(progress[a], today)
   );
 
-  // 2. Identify new problems from currentPosition onward (excluding Hard problems,
-  // problems already in review queue, and attempted/solution-viewed problems already
-  // scheduled for a future review date)
-  const reviewCandidateSet = new Set(reviewCandidateIds);
-  const isProblemSolved = (id: string) => {
-    const p = progress[id];
-    return Boolean(p?.hasSolvedIndependently || p?.hasSolvedWithHints);
-  };
-  const isScheduledForFutureReview = (id: string) => {
-    const nextReviewDate = progress[id]?.nextReviewDate;
-    return Boolean(nextReviewDate && !isReviewDue(nextReviewDate, today));
-  };
-  const isEligibleNewProblem = (id: string) =>
-    !isProblemSolved(id) &&
-    !reviewCandidateSet.has(id) &&
-    !isScheduledForFutureReview(id);
-
-  const sortedRoadmap = [...NEETCODE_PROBLEMS]
-    .filter((p) => p.difficulty !== 'Hard')
-    .sort((a, b) => a.order - b.order);
-
-  // Candidate new problems: starting at currentPosition onward, then wrapping before if needed
-  const newCandidateProblems = sortedRoadmap
-    .filter((p) => isEligibleNewProblem(p.id) && p.order >= currentPosition)
-    .concat(sortedRoadmap.filter((p) => isEligibleNewProblem(p.id) && p.order < currentPosition));
+  // 2. Identify new problems (excluding Hard, already-due reviews, and future-scheduled;
+  // prioritizes Heap / Priority Queue -> Graphs once Trees are done)
+  const newCandidateProblems = getOrderedNewPracticeCandidates(
+    progress,
+    currentPosition,
+    today
+  );
 
   // 3. Determine problem quota distribution based on percentages and caps
   const reviewPercentage = config.reviewPercentage ?? 20;

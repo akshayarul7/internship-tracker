@@ -3,7 +3,11 @@
 import { useState, useMemo, useCallback } from 'react';
 import { useNeetcodeStore } from '@/store/useNeetcodeStore';
 import { NEETCODE_PROBLEMS } from '@/data/neetcode150';
-import { generateDailySession, getDueProblems, isReviewDue } from '@/lib/neetcode/scheduling';
+import {
+  generateDailySession,
+  getDueProblems,
+  getOrderedNewPracticeCandidates,
+} from '@/lib/neetcode/scheduling';
 import RecordAttemptModal from './RecordAttemptModal';
 import type { NeetcodeProblem, SessionProblem } from '@/types/neetcode';
 import {
@@ -109,28 +113,9 @@ export default function PracticeSessionView({ onNavigate }: PracticeSessionViewP
   }, [progress, problemsMap]);
 
   const nextPracticeProblem = useMemo(() => {
-    const reviewSet = new Set([...overdue, ...dueToday]);
-    const isSolved = (id: string) => {
-      const p = progress[id];
-      return Boolean(p?.hasSolvedIndependently || p?.hasSolvedWithHints);
-    };
-    const isScheduledForFuture = (id: string) => {
-      const nextReviewDate = progress[id]?.nextReviewDate;
-      return Boolean(nextReviewDate && !isReviewDue(nextReviewDate));
-    };
-    const eligible = NEETCODE_PROBLEMS.filter(
-      (p) =>
-        p.difficulty !== 'Hard' &&
-        !isSolved(p.id) &&
-        !reviewSet.has(p.id) &&
-        !isScheduledForFuture(p.id)
-    ).sort((a, b) => a.order - b.order);
-    return (
-      eligible.find((p) => p.order >= currentPosition) ||
-      eligible[0] ||
-      null
-    );
-  }, [progress, currentPosition, overdue, dueToday]);
+    const candidates = getOrderedNewPracticeCandidates(progress, currentPosition);
+    return candidates[0] || null;
+  }, [progress, currentPosition]);
 
   // If no active session, show the session launcher
   if (!activeSession) {
